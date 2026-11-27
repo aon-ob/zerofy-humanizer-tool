@@ -3,7 +3,7 @@ import re
 import docx
 import pypdf
 
-MAX_CHUNK_CHARACTERS = 13500
+MAX_CHUNK_CHARACTERS = 12000
 
 # Common AI-correlated tokens and filler words prioritized during Stage 1 pruning
 AI_MARKER_WORDS = {
@@ -121,14 +121,57 @@ def extract_enclosing_paragraph(text: str, target_sentence: str) -> str:
     return text[:1500].strip()
 
 
+def _extract_docx_full_text(file_bytes: bytes) -> str:
+    # Reads paragraphs, tables, nested tables, and content controls in exact document order
+    doc = docx.Document(io.BytesIO(file_bytes))
+    blocks = []
+
+    def walk_container(parent_elm, parent_obj):
+        for child in parent_elm.iterchildren():
+            if isinstance(child, CT_P):
+                p_text = Paragraph(child, parent_obj).text.strip()
+                if p_text:
+                    blocks.append(p_text)
+            elif isinstance(child, CT_Tbl):
+                table = Table(child, parent_obj)
+                for row in table.rows:
+                    seen_tcs = set()
+                    row_cells = []
+                    for cell in row.cells:
+                        if cell._tc in seen_tcs:
+                            continue
+                        seen_tcs.add(cell._tc)
+                        cell_parts = []
+                        for p in cell.paragraphs:
+                            t = p.text.strip()
+                            if t:
+                                cell_parts.append(t)
+                        for nested_tbl in cell.tables:
+                            for nrow in nested_tbl.rows:
+                                n_texts = [nc.text.strip() for nc in nrow.cells if nc.text.strip()]
+                                if n_texts:
+                                    cell_parts.append(" | ".join(n_texts))
+                        if cell_parts:
+                            row_cells.append(" ".join(cell_parts))
+                    if row_cells:
+                        blocks.append(" | ".join(row_cells))
+            elif child.tag.endswith("}sdt"):
+                # Unwrap Word content controls (cover pages, structured blocks)
+                for sub in child.iterchildren():
+                    if sub.tag.endswith("}sdtContent"):
+                        walk_container(sub, parent_obj)
+
+    walk_container(doc.element.body, doc)
+    return "\n\n".join(blocks).strip()
+
+
 def read_file_text(file_bytes: bytes, filename: str) -> str:
-    # Extracts plain text from .txt, .md, .docx, and .pdf files
+    # Extracts plain text from .txt, .md, .docx (including tables), and .pdf files
     ext = filename.lower().split(".")[-1]
     if ext in ("txt", "md", "csv"):
         text = file_bytes.decode("utf-8", errors="ignore")
     elif ext == "docx":
-        doc = docx.Document(io.BytesIO(file_bytes))
-        text = "\n\n".join([p.text for p in doc.paragraphs if p.text.strip()])
+        text = _extract_docx_full_text(file_bytes)
     elif ext == "pdf":
         reader = pypdf.PdfReader(io.BytesIO(file_bytes))
         pages_text = [page.extract_text() or "" for page in reader.pages]
