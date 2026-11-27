@@ -1,6 +1,10 @@
 import io
 import re
 import docx
+from docx.oxml.text.paragraph import CT_P
+from docx.oxml.table import CT_Tbl
+from docx.text.paragraph import Paragraph
+from docx.table import Table
 import pypdf
 
 MAX_CHUNK_CHARACTERS = 12000
